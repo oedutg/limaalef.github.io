@@ -22,20 +22,20 @@ const sourceGalleryMap=(g,ss)=>Object.fromEntries(ss.map(s=>[s.id,sourceGalleryU
 const saoPauloDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo'}).format(new Date());
 const saoPauloDay=iso=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(iso));
 const modeOf=s=>s==='motor'?'motorsport':s==='multisport'||s==='carnaval'?s:'football';
-function gameLabel(g){
- if(g.sport==='motor'||g.sport==='multisport')return [g.phase||g.home,g.competition].filter(Boolean).join(' — ');
+const fmtBrDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)?`${d.slice(8,10)}/${d.slice(5,7)}/${d.slice(0,4)}`:''; function gameLabel(g){ const dt=fmtBrDate(g.date);
+ if(g.sport==='motor'||g.sport==='multisport')return [(g.phase||g.home)+(dt?` (${dt})`:''),g.competition].filter(Boolean).join(' — ');
  const scored=g.home_goals!=null&&g.away_goals!=null,mid=scored?` ${g.home_goals} x ${g.away_goals} `:' x ';
- return `${g.home||''}${g.away?mid+g.away:''}${g.competition?' — '+g.competition:''}`.trim().slice(0,300);
+ return `${g.home||''}${g.away?mid+g.away:''}${dt?` (${dt})`:''}${g.competition?' — '+g.competition:''}`.trim().slice(0,300);
 }
 async function ensureChangelog(db){
  await db.prepare('CREATE TABLE IF NOT EXISTS owner_catalog_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, mode TEXT NOT NULL, action TEXT NOT NULL, game_id TEXT NOT NULL, public_id INTEGER, description TEXT NOT NULL)').run();
  await db.prepare('CREATE INDEX IF NOT EXISTS owner_catalog_changelog_created ON owner_catalog_changelog(created_at DESC, id DESC)').run();
 }
-async function logChange(db,g,action,extra=''){
+async function logChange(db,g,action,extra='',sourceId=null){
  if(!g?.id)return;
  await ensureChangelog(db);
- const pub=await db.prepare('SELECT public_id FROM owner_catalog_sources WHERE game_id=? AND public_id IS NOT NULL ORDER BY id LIMIT 1').bind(g.id).first();
- const description=(gameLabel(g)+(extra?` · ${safe(extra,80)}`:''))||g.id;
+ const pub=sourceId?await db.prepare('SELECT public_id,station FROM owner_catalog_sources WHERE id=?').bind(sourceId).first():await db.prepare('SELECT public_id,station FROM owner_catalog_sources WHERE game_id=? AND public_id IS NOT NULL ORDER BY id LIMIT 1').bind(g.id).first();
+ const st=safe(extra||pub?.station,80);const description=(gameLabel(g)+(st?` · ${st}`:''))||g.id;
  await db.prepare('INSERT INTO owner_catalog_changelog(created_at,mode,action,game_id,public_id,description) VALUES(?,?,?,?,?,?)').bind(new Date().toISOString(),modeOf(g.sport),action,g.id,pub?.public_id??null,description).run();
 }
 async function changelog(db,p){
@@ -49,12 +49,12 @@ async function changelog(db,p){
   const key=saoPauloDay(r.created_at)+'|'+r.mode;
   let g=groups.get(key);
   if(!g){g={timestamp:r.created_at,mode:r.mode,games:new Map()};groups.set(key,g);}
-  if(!g.games.has(r.game_id))g.games.set(r.game_id,r);
+  const gk=r.game_id+'|'+(r.public_id??'');if(!g.games.has(gk))g.games.set(gk,r);
  }
  const list=[...groups.values()];
  const total=list.length,slice=list.slice((page-1)*size,page*size);
  const data=slice.map(g=>{
-  const changes=[...g.games.values()].map(r=>({id:r.public_id,action:r.action,description:String(r.description||'').split(' · ')[0]}));
+  const changes=[...g.games.values()].map(r=>{const parts=String(r.description||'').split(' · ');const baseDesc=parts[0]||'';const st=(parts[1]||'').trim();return {id:r.public_id,action:r.action,description:st?`${baseDesc} (${st})`:baseDesc};});
   const summary={added:0,modified:0,removed:0};
   for(const c of changes)if(Object.hasOwn(summary,c.action))summary[c.action]++;
   return {timestamp:g.timestamp,mode:g.mode,summary,changes};
@@ -73,7 +73,7 @@ async function saveGallery(r,db,g,ss=[]){
   const patch=JSON.stringify({source_gallery_urls:{[sourceId]:images}});
   const result=await db.prepare("UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=? AND coalesce(json_extract(metadata,?), '[]')=?").bind(patch,g.id,jsonPath,JSON.stringify(current)).run();
   if(!result.meta.changes)return err('A galeria da transmissão mudou. Recarregue e tente novamente.',409);
-  await logChange(db,g,'modified');
+  await logChange(db,g,'modified','',sourceId);
   return json({ok:true,source_id:sourceId,images});
  }
  const current=galleryUrls(g);
@@ -350,7 +350,7 @@ export async function catalogAdmin(r,env,path,method){
    const update=db.prepare('UPDATE owner_catalog_sources SET '+k+'=? WHERE id=? AND game_id=?').bind(val,old.id,f.g.id);
    if(k==='station'&&norm(old.station)!==norm(val))await db.batch([update,db.prepare('UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=?').bind(JSON.stringify({source_logo_overrides:{[old.id]:null}}),f.g.id)]);else await update.run();
   }
-  await logChange(db,f.g,'modified');
+  await logChange(db,f.g,'modified',k==='station'?val:old.station,old.id);
   return json({ok:true});
  }
  if(method==='POST'&&m[2]==='enrich'){if(f.g.sport!=='football')return err('A associação externa está disponível somente para futebol.');try{const x=await r.json();const metadata=await enrich(db,f.g,safe(x.external_id,100));await logChange(db,f.g,'modified');return json({metadata});}catch(e){return err(e.message,422);}}
@@ -369,7 +369,7 @@ export async function catalogAdmin(r,env,path,method){
   if(stationLogoValue!==undefined||(old&&norm(old.station)!==norm(x.station)))statements.push(db.prepare('UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=?').bind(JSON.stringify({source_logo_overrides:{[id]:stationLogoValue??null}}),f.g.id));
   if('price_cents' in x)statements.push(db.prepare('UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=?').bind(JSON.stringify({source_prices:{[id]:x.price_cents}}),f.g.id));const eName=safe(x.event_name,300),eDate=safe(x.event_date,10),eCountry=safe(x.event_country,300);if(eDate&&!validDate(eDate))return err('Data de evento inválida.');if(eName||eDate||eCountry)statements.push(db.prepare('UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=?').bind(JSON.stringify({source_events:{[id]:{name:eName,date:eDate,country:eCountry}}}),f.g.id));
   await db.batch(statements);
-  await logChange(db,f.g,old?'modified':'added',safe(x.station));
+  await logChange(db,f.g,old?'modified':'added',safe(x.station),id);
   return json({ok:true,id});
  }
  if(method==='DELETE'&&!m[2]){
