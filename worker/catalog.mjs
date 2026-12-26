@@ -45,10 +45,13 @@ async function changelog(db,p){
  const where=mode?'WHERE mode=?':'',args=mode?[mode]:[];
  const all=await rows(db,'SELECT id,created_at,mode,action,game_id,public_id,description FROM owner_catalog_changelog '+where+' ORDER BY id DESC',args);
  const groups=new Map();
+ const hasPub=new Set();
+ for(const r of all)if(r.public_id!=null)hasPub.add(saoPauloDay(r.created_at)+'|'+r.mode+'|'+r.game_id);
  for(const r of all){
-  const key=saoPauloDay(r.created_at)+'|'+r.mode;
-  let g=groups.get(key);
-  if(!g){g={timestamp:r.created_at,mode:r.mode,games:new Map()};groups.set(key,g);}
+  const dayKey=saoPauloDay(r.created_at)+'|'+r.mode;
+  if(r.public_id==null&&r.action!=='removed'&&hasPub.has(dayKey+'|'+r.game_id))continue;
+  let g=groups.get(dayKey);
+  if(!g){g={timestamp:r.created_at,mode:r.mode,games:new Map()};groups.set(dayKey,g);}
   const gk=r.game_id+'|'+(r.public_id??'');if(!g.games.has(gk))g.games.set(gk,r);
  }
  const list=[...groups.values()];
@@ -267,7 +270,7 @@ async function createGame(r,db){
  if(price!==null)m.price_cents=price;
  const result=await db.prepare('INSERT OR IGNORE INTO owner_catalog_games(id,date,home,away,competition,phase,home_goals,away_goals,metadata,sport) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,date,home,away,competition,phase,hg,ag,JSON.stringify(m),sport).run();
  if(!result.meta.changes)return json({error:'Partida já cadastrada.',existing_id:id},409);
- await logChange(db,{id,sport,home,away,competition,phase,home_goals:hg,away_goals:ag},'added');
+ await logChange(db,{id,sport,date,home,away,competition,phase,home_goals:hg,away_goals:ag},'added');
  return json({ok:true,id},201);
 }
 
