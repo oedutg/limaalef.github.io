@@ -350,7 +350,7 @@ export async function catalogAdmin(r,env,path,method){
    const update=db.prepare('UPDATE owner_catalog_sources SET '+k+'=? WHERE id=? AND game_id=?').bind(val,old.id,f.g.id);
    if(k==='station'&&norm(old.station)!==norm(val))await db.batch([update,db.prepare('UPDATE owner_catalog_games SET metadata=json_patch(metadata,?) WHERE id=?').bind(JSON.stringify({source_logo_overrides:{[old.id]:null}}),f.g.id)]);else await update.run();
   }
-  await logChange(db,f.g,'modified',k==='station'?val:old.station,old.id);
+  await logChange(db,f.g,'modified',k==='station'?safe(v,300):old.station,old.id);
   return json({ok:true});
  }
  if(method==='POST'&&m[2]==='enrich'){if(f.g.sport!=='football')return err('A associação externa está disponível somente para futebol.');try{const x=await r.json();const metadata=await enrich(db,f.g,safe(x.external_id,100));await logChange(db,f.g,'modified');return json({metadata});}catch(e){return err(e.message,422);}}
