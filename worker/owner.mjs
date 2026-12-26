@@ -1,6 +1,7 @@
 import { manualRoutes, manualConfig } from './manual-auth.mjs';
 import { catalogPublic, catalogAdmin, catalogOrderItems } from './catalog.mjs';
 import { efiModes, efiTxid, efiTxidValid, efiCreateCharge, efiGetCharge, efiRegisterWebhook, efiTestConnection, efiCertBound, efiTransport } from './efi-pix.mjs';
+import { botApiRoutes } from './bot-api.mjs';
 // Independent administration API; no requests to the original archive.
 const PREFIX = '/api/owner';
 const TTL = 8 * 60 * 60;
@@ -1098,6 +1099,11 @@ async function efiAdmin(r,env,path,method){
 
 export default {async fetch(request,env){
   const u=new URL(request.url), path=u.pathname, method=request.method;
+  if(u.hostname==='api.arthurdimas.com.br'||path.startsWith('/v1/')){
+    if(!env.DB)return error('Banco de dados indisponível.',503);
+    try{const bot=await botApiRoutes(request,env,{setting,readPaymentCredentials,updatePayment,syncEfi});if(bot)return bot;}
+    catch(e){console.error('Bot API failure',e?.name||'Error');return error('Erro interno na API do bot.',500);}
+  }
   if(!path.startsWith(PREFIX+'/'))return env.ASSETS?env.ASSETS.fetch(request):new Response('Not found',{status:404});
   if(!['GET','POST','PUT','PATCH','DELETE'].includes(method))return error('Método não permitido.',405);
   if(method!=='GET' && !/^\/api\/owner\/webhooks\/(mercadopago|efi(?:\/pix)?|paypal\/(sandbox|live))$/.test(path) && request.headers.get('Origin')!==u.origin)return error('Origem não autorizada.',403);
